@@ -16,7 +16,7 @@ $US = [char]0x1F
 $RS = [char]0x1E   # 겹치는 번역에서 다른 번역이 여럿일 때 구분
 $GS = [char]0x1D   # 겹치는 번역의 출처 안에서 이름, 파일 대상 모드, 설치 여부 구분
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-$ToolVersion = '1.6'
+$ToolVersion = '1.7'
 $MainName = 'korean-translation-supplement'
 $MainTitle = '한글화 보충(Korean Translation Supplement)'
 $PersonalName = 'korean-translation-supplement-personal'
@@ -1911,9 +1911,55 @@ local function find(base, name)
   return found
 end
 
+-- 이 스크립트가 만든 { "?", { 번역 키 }, ..., { default_key } } 표 (같은 문구에 번역이 여러 개 걸릴 때 알아보는 용도)
+local made = setmetatable({}, { __mode = "k" })
+
+-- 키만 바꾼 표 (매개변수는 그대로)
+local function with_key(k, src)
+  local t = { k }
+  for i = 2, #src do t[i] = src[i] end
+  return t
+end
+
+-- orig 안에서 첫 원소가 default_key인 표를 찾아 그 자리만 { "?", { key, ... }, { default_key, ... } }로 바꿈
+-- 다른 모드가 덧붙인 나머지 구조는 그대로 두고, 원래 표는 다른 곳과 공유될 수 있어 고치지 않고 바뀐 경로만 새로 만듦
+-- 찾지 못하면 nil
+local function swap_key(node, key, default_key, depth)
+  if type(node) ~= "table" or depth > 20 then return nil end
+  if made[node] == default_key then
+    -- 이미 다른 모드의 번역 키가 걸린 자리: 나중 것이 먼저 쓰이도록 맨 앞에 넣음
+    local t = { "?", with_key(key, node[#node]) }
+    for i = 2, #node do t[#t + 1] = node[i] end
+    made[t] = default_key
+    return t
+  end
+  if node[1] == default_key then
+    local t = { "?", with_key(key, node), node }
+    made[t] = default_key
+    return t
+  end
+  local new
+  for i = 2, #node do
+    local r = swap_key(node[i], key, default_key, depth + 1)
+    if r then
+      if not new then
+        new = {}
+        for j = 1, #node do new[j] = node[j] end
+      end
+      new[i] = r
+    end
+  end
+  return new
+end
+
 -- 번역 키가 없을 때는 원래 문구가 나오도록 "?" 대체 목록으로 넣음
 -- orig: 원래 지정된 문구, default_key: 따로 지정되지 않았을 때 쓰이는 키
+-- orig 안에 default_key가 있으면 그 자리만 바꾸고, 없으면 orig 전체를 감쌈
 local function localised(key, orig, default_key, field)
+  if orig ~= nil then
+    local s = swap_key(orig, key, default_key, 0)
+    if s then return s end
+  end
   local t = { "?", { key } }
   if orig ~= nil then t[#t + 1] = orig else t[#t + 1] = { default_key } end
   if field ~= "localised_name" then t[#t + 1] = "" end
