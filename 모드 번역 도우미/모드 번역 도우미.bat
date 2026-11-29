@@ -16,7 +16,7 @@ $US = [char]0x1F
 $RS = [char]0x1E   # 겹치는 번역에서 다른 번역이 여럿일 때 구분
 $GS = [char]0x1D   # 겹치는 번역의 출처 안에서 이름, 파일 대상 모드, 설치 여부 구분
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-$ToolVersion = '1.5'
+$ToolVersion = '1.6'
 $MainName = 'korean-translation-supplement'
 $MainTitle = '한글화 보충(Korean Translation Supplement)'
 $PersonalName = 'korean-translation-supplement-personal'
@@ -234,6 +234,11 @@ function Get-ModFromFile([string]$FileBase, $All) {
 
 # 번역할 내용이 없는 값인지 판단: 매개변수, 참조, 태그, 줄바꿈, 숫자, 기호를 빼고
 # 한 글자 또는 4자 이하 대문자 약어만 남으면 번역할 것이 없다고 봄 (예: __1__%, x__1__, __1__ MJ, ID, P.U.M.P.)
+# 단, OK, ON, OFF 같은 일반 단어는 대문자로 써도 번역할 문구로 봄
+$CapsWords = [System.Collections.Generic.HashSet[string]]::new([string[]]@(
+    'OK', 'ON', 'OFF', 'YES', 'NO', 'AUTO', 'ALL', 'NONE', 'MAX', 'MIN', 'STOP', 'GO', 'HELP',
+    'SAVE', 'LOAD', 'OPEN', 'EXIT', 'BACK', 'NEXT', 'EDIT', 'COPY', 'SET', 'ADD', 'UP', 'DOWN'
+), [StringComparer]::Ordinal)
 function Test-NoText([string]$Value) {
     $v = $Value
     $v = [regex]::Replace($v, '__(?:ITEM|ENTITY|FLUID|TILE|RECIPE|TECHNOLOGY|EQUIPMENT|CONTROL|CONTROL_MODIFIER|ALT_CONTROL|ENEMY|ENTITY_TYPE|SPACE_LOCATION|PLANET|ITEM_GROUP|QUALITY|VIRTUAL_SIGNAL|REMARK_COLOR_BEGIN|REMARK_COLOR_END)__.*?__', ' ')
@@ -243,7 +248,7 @@ function Test-NoText([string]$Value) {
     foreach ($m in [regex]::Matches($v, '\p{L}+')) {
         $t = $m.Value
         if ($t.Length -eq 1) { continue }
-        if ($t -cmatch '^[A-Z]{2,4}$') { continue }
+        if ($t -cmatch '^[A-Z]{2,4}$' -and -not $CapsWords.Contains($t)) { continue }
         return $false
     }
     return $true
@@ -917,6 +922,17 @@ function Get-PendingTranslated([string]$Dir) {
     return $n
 }
 
+# 폴더 안에서 다른 프로그램이 열고 있는 파일 (엑셀은 연 csv를 잠가서 폴더를 옮길 수 없음)
+function Get-LockedFiles([string]$Dir) {
+    $out = New-Object System.Collections.Generic.List[string]
+    if (-not (Test-Path -LiteralPath $Dir)) { return ,$out }
+    foreach ($f in (Get-ChildItem -LiteralPath $Dir -Recurse -File -Force)) {
+        try { $fs = [IO.File]::Open($f.FullName, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None); $fs.Dispose() }
+        catch { $out.Add($f.Name) }
+    }
+    return ,$out
+}
+
 function Invoke-Extract([string]$Arg) {
     # 병합하지 않은 번역이 있으면 먼저 묻기 (추출하면 untranslated 폴더가 보관으로 옮겨짐)
     $untr = Join-Path $ToolDir 'untranslated'
@@ -955,6 +971,15 @@ function Invoke-Extract([string]$Arg) {
         $fset['형식선택'] = 'Y'
         Save-Settings $fset
         Write-Host ''
+    }
+    # 이전 결과(untranslated 폴더)는 추출이 끝날 때 보관으로 옮기므로, 열려 있는 파일이 있으면 모드를 읽기 전에 알림
+    $locked = Get-LockedFiles $untr
+    if ($locked.Count -gt 0) {
+        Write-Host "untranslated 폴더의 파일이 다른 프로그램(엑셀 등)에 열려 있어서 추출할 수 없습니다." -ForegroundColor Yellow
+        foreach ($lf in ($locked | Select-Object -First 10)) { Write-Host "  $lf" -ForegroundColor Yellow }
+        if ($locked.Count -gt 10) { Write-Host "  ... 외 $($locked.Count - 10)개" -ForegroundColor Yellow }
+        Write-Host '그 파일을 닫은 뒤 다시 실행하세요.'
+        return
     }
     $opt = Get-ExtractOptions
     $target = Get-DroppedMod $Arg
@@ -1036,6 +1061,7 @@ function Invoke-Extract([string]$Arg) {
     $enSrc = New-Object 'System.Collections.Generic.Dictionary[string,object]'   # 키 -> 그 키를 가진 모드들의 영어 원문
     $condVal = New-Object 'System.Collections.Generic.Dictionary[string,string]' # "모드␟키" -> 보충 모드의 조건부 번역
     $koSrc = New-Object 'System.Collections.Generic.Dictionary[string,string]'   # "모드␟키" -> 그 번역이 든 모드들 (쉼표로)
+    $koFrom = New-Object 'System.Collections.Generic.Dictionary[string,string]'  # 키 -> 지금 적용되는 번역이 든 모드 (마지막에 읽은 것)
     # 포크 모드 번역 확인용
     $koFor = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)   # "파일 대상 모드␟키"
     $koOvl = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)   # 보충 모드에 든 키
@@ -1157,6 +1183,7 @@ function Invoke-Extract([string]$Arg) {
                     elseif ($prevTag.IndexOf($frgnTag) -lt 0) { $koFrgn[$e.FullKey] = $prevTag + ' / ' + $frgnTag }
                 }
                 $koAll[$e.FullKey] = $e.Value
+                $koFrom[$e.FullKey] = $mod.Name
                 if ($attr -ne $null) {
                     [void]$koAttr[$attr].Add($e.FullKey)
                     $sk = $attr + $US + $e.FullKey
@@ -1206,6 +1233,10 @@ function Invoke-Extract([string]$Arg) {
     $snapPath = Join-Path $dataDir '원문스냅샷.txt'
     $firstRun = -not (Test-Path -LiteralPath $snapPath)
     $snap = Load-Snapshot $snapPath
+    # 원문을 기록할 때 적용되던 번역 (원문이 바뀌었을 때 번역도 함께 바뀌었는지 보는 데 사용)
+    $koSnapPath = Join-Path $dataDir '번역스냅샷.txt'
+    $koSnap = Load-Snapshot $koSnapPath
+    $koUpdated = 0
 
     # 의존성과 원문 출처 정보 (Get-Overlap에서 사용)
     $script:depOf = @{}
@@ -1248,6 +1279,9 @@ function Invoke-Extract([string]$Arg) {
         $old = $null
         if ($snap.ContainsKey($name)) { $old = $snap[$name] } else { $old = New-Object 'System.Collections.Generic.Dictionary[string,string]' }
         $new = New-Object 'System.Collections.Generic.Dictionary[string,string]'
+        $kOld = $null
+        if ($koSnap.ContainsKey($name)) { $kOld = $koSnap[$name] } else { $kOld = New-Object 'System.Collections.Generic.Dictionary[string,string]' }
+        $kNew = New-Object 'System.Collections.Generic.Dictionary[string,string]'
         $items = New-Object System.Collections.Generic.List[object]
         foreach ($e in $em.Entries) {
             $fk = $e.FullKey
@@ -1273,16 +1307,28 @@ function Invoke-Extract([string]$Arg) {
             } elseif ($old.ContainsKey($fk)) {
                 $prev = $old[$fk]
                 $new[$fk] = $prev
+                $kPrev = $null
+                $hasK = $kOld.TryGetValue($fk, [ref]$kPrev)
+                $kNew[$fk] = $cur
                 if ($prev -cne $e.Value) {
-                    if ($excl.Contains($name + $US + $fk)) { $exclManual++; $new[$fk] = $e.Value; continue }
-                    if (Test-NoText $e.Value) { $exclAuto++; $new[$fk] = $e.Value; continue }
+                    # 원문과 함께 번역도 바뀌었으면 새 원문에 맞춘 번역으로 봄 (예: 모드 제작자가 영어와 한국어를 같이 고침)
+                    # 번역 기록이 없으면(1.5 이하에서 기록한 원문) 모드 자체 번역만 새 원문에 맞춘 것으로 봄
+                    $koChanged = $false
+                    if ($hasK) { $koChanged = ($kPrev -cne $cur) }
+                    elseif ($ov -eq $null -and $koFrom.ContainsKey($fk) -and $koFrom[$fk] -eq $name) { $koChanged = $true }
+                    if ($koChanged) { $koUpdated++; $new[$fk] = $e.Value; continue }
+                    if ($hasK) { $kNew[$fk] = $kPrev }   # 번역이 그대로면 원문을 기록할 때의 번역을 계속 기준으로 씀
+                    if ($excl.Contains($name + $US + $fk)) { $exclManual++; $new[$fk] = $e.Value; $kNew[$fk] = $cur; continue }
+                    if (Test-NoText $e.Value) { $exclAuto++; $new[$fk] = $e.Value; $kNew[$fk] = $cur; continue }
                     if ($assigned.Add($aKey)) { $items.Add([pscustomobject]@{ E = $e; Kind = 'C'; Old = $prev; Ko = $cur; Ov = $ov }) }
                 }
             } else {
                 $new[$fk] = $e.Value
+                $kNew[$fk] = $cur
             }
         }
         $snap[$name] = $new
+        $koSnap[$name] = $kNew
         $results.Add([pscustomobject]@{ Mod = $em.Mod; Items = $items })
     }
 
@@ -1292,7 +1338,8 @@ function Invoke-Extract([string]$Arg) {
         $prevDir = Join-Path $ToolDir '보관\이전 추출 결과'
         if (-not (Test-Path -LiteralPath $prevDir)) { New-Item -ItemType Directory -Path $prevDir -Force | Out-Null }
         $dest = Join-Path $prevDir ('untranslated_' + (Get-Date -Format 'yyyyMMdd_HHmmss'))
-        Move-Item -LiteralPath $outDir -Destination $dest
+        try { Move-Item -LiteralPath $outDir -Destination $dest -ErrorAction Stop }
+        catch { throw "이전 결과(untranslated 폴더)를 보관으로 옮기지 못했습니다. 그 폴더의 파일이 엑셀 등에 열려 있으면 닫은 뒤 다시 실행하세요.`n($($_.Exception.Message))" }
         Write-Host "이전 결과를 옮겨 두었습니다: $dest"
         Prune-Archive $prevDir '추출보관'
     }
@@ -1490,6 +1537,7 @@ function Invoke-Extract([string]$Arg) {
     if ($transOnly.Count -gt 0) { [void]$sum.Append("번역 제공 모드: $($transOnly -join ', ')`r`n") }
     [void]$sum.Append("합계: 미번역 ${totalN}개 / 원문 변경 ${totalC}개`r`n")
     [void]$sum.Append("제외: 번역할 내용 없음 ${exclAuto}개 / 번역제외.txt ${exclManual}개`r`n")
+    if ($koUpdated -gt 0) { [void]$sum.Append("원문과 함께 번역도 바뀐 키: ${koUpdated}개 (새 원문에 맞춘 번역으로 보고 원문 변경에서 뺌)`r`n") }
     if ($totalP + $totalW -gt 0) { [void]$sum.Append("다른 출처의 문구를 바꾸는 키: 조건부 ${totalP}개 / 주의 ${totalW}개 (cfg 파일의 [조건부], [주의] 표시 참고)`r`n") }
     if ($firstRun) { [void]$sum.Append("※ 첫 실행이라 원문 변경 감지는 다음 실행부터 동작합니다.`r`n") }
     [void]$sum.Append("`r`n[모드별]`r`n")
@@ -1589,6 +1637,7 @@ function Invoke-Extract([string]$Arg) {
     Write-TextUtf8 (Join-Path $outDir '요약.txt') $sum.ToString()
 
     Save-Snapshot $snapPath $snap
+    Save-Snapshot $koSnapPath $koSnap
 
     Write-Host ''
     if ($orphOn) { Write-Host "완료: 미번역 ${totalN}개 / 원문 변경 ${totalC}개 / 삭제된 번역 키 ${orphanTotal}개" -ForegroundColor Green }
@@ -1603,6 +1652,7 @@ function Invoke-Extract([string]$Arg) {
     if ($borrowed.Count -gt 0) { Write-Host "포크 모드 번역 확인: $($borrowed.Count)개 (새로 나온 것 ${forkNew}개, 포크 모드 번역 확인.txt 참고)" }
     if ($reclass.Count -gt 0) { Write-Host "기존 번역 중 조건부로 옮길 것: $($reclass.Count)개 (요약.txt 참고, 다음 병합 때 옮깁니다)" -ForegroundColor Yellow }
     if ($exclAuto + $exclManual -gt 0) { Write-Host "제외: 번역할 내용 없음 ${exclAuto}개 / 번역제외.txt ${exclManual}개" }
+    if ($koUpdated -gt 0) { Write-Host "원문과 함께 번역도 바뀐 키 ${koUpdated}개는 원문 변경에서 뺐습니다." }
     if ($firstRun) { Write-Host '첫 실행이라 원문 변경 감지는 다음 실행부터 동작합니다.' }
     if ($totalF -gt 0) { Write-Host "사전 번역으로 미리 채운 줄 ${totalF}개: [사전 채움] 표시를 확인한 뒤 병합하세요." -ForegroundColor Yellow }
     Write-Host "결과 폴더: $outDir"
@@ -2148,7 +2198,8 @@ function Update-SuppInfo([string]$Supp, [string]$KoDir, $ExtraDeps, $DropDeps = 
     }
     if ($IsCustom) { $info = [ordered]@{ name = $SuppName; version = '1.0.0'; title = $SuppTitle; factorio_version = '2.1' } }
     if ($IsPersonal) {
-        $info['author'] = $env:USERNAME
+        # Windows 사용자 이름은 넣지 않음 (이 zip을 다른 사람에게 주거나 모드 포털에 올릴 수 있으므로)
+        $info['author'] = 'Korean Translation Supplement user'
         $info['description'] = '모드 번역 도우미로 직접 번역한 내용을 담는 개인용 한국어 번역 모드입니다. 한글화 보충보다 나중에 적용됩니다.'
     }
     $deps = New-Object System.Collections.Generic.List[string]
@@ -2159,6 +2210,8 @@ function Update-SuppInfo([string]$Supp, [string]$KoDir, $ExtraDeps, $DropDeps = 
             $old = (Read-TextUtf8 $infoPath) | ConvertFrom-Json
             foreach ($p in $old.PSObject.Properties) {
                 if ($p.Name -eq 'dependencies' -or $p.Name -eq 'name') { continue }
+                # 1.5 이하가 개인용 번역에 자동으로 넣은 Windows 사용자 이름은 바꿈 (직접 적은 이름은 그대로)
+                if ($IsPersonal -and $p.Name -eq 'author' -and [string]$p.Value -ceq $env:USERNAME) { continue }
                 $info[$p.Name] = $p.Value
             }
             foreach ($d in @($old.dependencies)) {
@@ -3653,11 +3706,15 @@ function Invoke-Merge([string]$inDir) {
     # 원문 스냅샷 갱신 (번역한 시점의 영어 원문으로 기록)
     $snapPath = Join-Path $ToolDir '.데이터\원문스냅샷.txt'
     $snap = Load-Snapshot $snapPath
+    $koSnapPath = Join-Path $ToolDir '.데이터\번역스냅샷.txt'
+    $koSnap = Load-Snapshot $koSnapPath
     foreach ($mod in $mergesByMod.Keys) {
         if (-not $snap.ContainsKey($mod)) { $snap[$mod] = New-Object 'System.Collections.Generic.Dictionary[string,string]' }
-        foreach ($e in $mergesByMod[$mod]) { $snap[$mod][$e.FullKey] = $e.En }
+        if (-not $koSnap.ContainsKey($mod)) { $koSnap[$mod] = New-Object 'System.Collections.Generic.Dictionary[string,string]' }
+        foreach ($e in $mergesByMod[$mod]) { $snap[$mod][$e.FullKey] = $e.En; $koSnap[$mod][$e.FullKey] = $e.Value }
     }
     Save-Snapshot $snapPath $snap
+    Save-Snapshot $koSnapPath $koSnap
 
     Write-Host ''
     Write-Host "완료: ${cntMerge}개 병합 / 영어 그대로라 건너뜀 ${cntSame}개" -ForegroundColor Green
