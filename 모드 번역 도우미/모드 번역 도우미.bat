@@ -2199,8 +2199,8 @@ function Update-SuppInfo([string]$Supp, [string]$KoDir, $ExtraDeps, $DropDeps = 
     if ($IsCustom) { $info = [ordered]@{ name = $SuppName; version = '1.0.0'; title = $SuppTitle; factorio_version = '2.1' } }
     if ($IsPersonal) {
         # Windows 사용자 이름은 넣지 않음 (이 zip을 다른 사람에게 주거나 모드 포털에 올릴 수 있으므로)
-        $info['author'] = 'Korean Translation Supplement user'
-        $info['description'] = '모드 번역 도우미로 직접 번역한 내용을 담는 개인용 한국어 번역 모드입니다. 한글화 보충보다 나중에 적용됩니다.'
+        $info['author'] = 'Mod Translation Helper user'
+        $info['description'] = '모드 번역 도우미로 직접 번역한 내용을 담는 개인용 한국어 번역 모드입니다. 다른 한국어 번역 모드보다 나중에 적용됩니다.'
     }
     $deps = New-Object System.Collections.Generic.List[string]
     $seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -2210,8 +2210,6 @@ function Update-SuppInfo([string]$Supp, [string]$KoDir, $ExtraDeps, $DropDeps = 
             $old = (Read-TextUtf8 $infoPath) | ConvertFrom-Json
             foreach ($p in $old.PSObject.Properties) {
                 if ($p.Name -eq 'dependencies' -or $p.Name -eq 'name') { continue }
-                # 1.5 이하가 개인용 번역에 자동으로 넣은 Windows 사용자 이름은 바꿈 (직접 적은 이름은 그대로)
-                if ($IsPersonal -and $p.Name -eq 'author' -and [string]$p.Value -ceq $env:USERNAME) { continue }
                 $info[$p.Name] = $p.Value
             }
             foreach ($d in @($old.dependencies)) {
