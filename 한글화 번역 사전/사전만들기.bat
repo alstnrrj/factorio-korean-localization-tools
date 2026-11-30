@@ -15,7 +15,7 @@ exit /b
 
 $ErrorActionPreference = 'Stop'
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-$ToolVersion = '1.2'
+$ToolVersion = '1.3'
 $SuppName = 'korean-translation-supplement'
 $PersonalName = 'korean-translation-supplement-personal'
 $SklName = 'SimpleKoreanLocale'
@@ -266,6 +266,28 @@ function Load-Snapshot([string]$Path) {
         $snap[$p[0]][$p[1]] = $p[2]
     }
     return ,$snap
+}
+
+# 모드 번역 도우미 설정의 "추출할 모드"가 모든 모드인지 (설정 1번, 대상=all). 찾지 못하면 활성화된 모드만
+function Test-HelperAllMods {
+    $rel = '.데이터\설정.txt'
+    $cands = New-Object System.Collections.Generic.List[string]
+    $cands.Add((Join-Path $ToolDir $rel))
+    $parent = Split-Path -Parent $ToolDir
+    if ($parent) {
+        foreach ($d in (Get-ChildItem -LiteralPath $parent -Directory -ErrorAction SilentlyContinue)) {
+            if ($d.FullName -ne $ToolDir) { $cands.Add((Join-Path $d.FullName $rel)) }
+        }
+    }
+    foreach ($p in $cands) {
+        if (-not (Test-Path -LiteralPath $p)) { continue }
+        foreach ($line in [IO.File]::ReadAllLines($p, [Text.Encoding]::UTF8)) {
+            $i = $line.IndexOf('=')
+            if ($i -gt 0 -and $line.Substring(0, $i).Trim() -eq '대상') { return ($line.Substring($i + 1).Trim() -eq 'all') }
+        }
+        return $false
+    }
+    return $false
 }
 
 function Load-Manual([string]$Path) {
@@ -1095,6 +1117,15 @@ function Main {
 
     Write-Host '모드 파일 확인 중...'
     $all = Get-ModSources $modsDir
+    # 모드 번역 도우미 설정이 "모든 모드"면 비활성화된 모드와 모든 공식 모드도 읽음
+    $allMods = Test-HelperAllMods
+    if ($allMods) {
+        foreach ($n in @($all.Keys)) { [void]$enabled.Add($n) }
+        foreach ($m in $OfficialMods) { [void]$enabled.Add($m) }
+        Write-Host 'mods 폴더의 모든 모드를 읽습니다. (비활성화된 모드 포함, 모드 번역 도우미 설정을 따름)'
+    } else {
+        Write-Host '활성화된 모드만 읽습니다. (모드 번역 도우미 설정을 따름)'
+    }
     # 한글화 보충과 개인용 번역은 같은 상위 폴더의 모드 번역 도우미 "작업 중인 모드"를 먼저 씀 (mods의 zip보다 최신)
     $parentDir = Split-Path -Parent $ToolDir
     if ($parentDir) {
@@ -1108,7 +1139,7 @@ function Main {
         }
     }
 
-    # 모드별 영어/한국어 (켜져 있는 모드만)
+    # 모드별 영어/한국어 (켜져 있는 모드만, 모든 모드 설정이면 전부)
     $modEn = New-Object 'System.Collections.Generic.Dictionary[string,object]' ([StringComparer]::OrdinalIgnoreCase)
     $modKo = @{}
     $kindOf = @{}
